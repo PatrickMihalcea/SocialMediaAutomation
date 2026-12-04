@@ -161,6 +161,31 @@ async function save(contents: string): Promise<void> {
   await storage().put(env.CODEX_AUTH_STORE_KEY, ciphertext, 'application/octet-stream');
 }
 
+/**
+ * Takes up a newer copy another pass stored since this one restored, unless
+ * this pass has refreshed its own in the meantime.
+ *
+ * Passes overlap. Two that restored the same copy will both decide the token
+ * is due a refresh, and the second one to use the old refresh token gets the
+ * whole login revoked — OpenAI treats a reused refresh token as a stolen one.
+ * Checking before every job closes that window to seconds.
+ */
+export async function syncCodexAuth(): Promise<'updated' | 'unchanged' | 'disabled'> {
+  if (!enabled() || restoredDigest === null) return 'disabled';
+  const local = await readFile(AUTH_PATH, 'utf8').catch(() => null);
+  if (local === null || digest(local) !== restoredDigest) return 'unchanged';
+  const raw = await storage()
+    .get(env.CODEX_AUTH_STORE_KEY)
+    .then((bytes) => decryptToken(bytes.toString('utf8')))
+    .catch(() => null);
+  if (raw === null) return 'unchanged';
+  const stored = parseEnvelope(raw);
+  if (digest(stored.auth) === restoredDigest) return 'unchanged';
+  assertUsable(stored.auth, 'The stored ChatGPT credential');
+  await write(stored.auth);
+  return 'updated';
+}
+
 /** Test seam: forget what the last restore saw. */
 export function resetCodexAuthState(): void {
   restoredDigest = null;

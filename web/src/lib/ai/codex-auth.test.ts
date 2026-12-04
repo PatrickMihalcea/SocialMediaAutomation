@@ -41,7 +41,7 @@ vi.mock('@/lib/crypto/tokens', () => ({
   },
 }));
 
-import { persistCodexAuth, resetCodexAuthState, restoreCodexAuth } from '@/lib/ai/codex-auth';
+import { persistCodexAuth, resetCodexAuthState, restoreCodexAuth, syncCodexAuth } from '@/lib/ai/codex-auth';
 import { env } from '@/lib/env';
 
 const AUTH = join(home, '.codex', 'auth.json');
@@ -125,6 +125,29 @@ describe('codex credential lifecycle', () => {
     resetCodexAuthState();
     expect(await restoreCodexAuth()).toBe('stored');
     expect(readFileSync(AUTH, 'utf8')).toBe(credential('refreshed-by-cli'));
+  });
+
+  /** Two overlapping passes: the second must not refresh with a used token. */
+  it('takes up a copy another pass refreshed since this one started', async () => {
+    const seed = credential('seed');
+    env.CODEX_AUTH_BOOTSTRAP = seed;
+    await restoreCodexAuth();
+    objects.set('system/codex-auth.enc', envelope(credential('refreshed-elsewhere'), sha(seed)));
+
+    expect(await syncCodexAuth()).toBe('updated');
+    expect(readFileSync(AUTH, 'utf8')).toBe(credential('refreshed-elsewhere'));
+    // Now in step, so nothing to save back.
+    expect(await persistCodexAuth()).toBe('unchanged');
+  });
+
+  it('keeps its own refresh rather than taking an older stored copy', async () => {
+    env.CODEX_AUTH_BOOTSTRAP = credential('seed');
+    await restoreCodexAuth();
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(AUTH, credential('refreshed-here'));
+
+    expect(await syncCodexAuth()).toBe('unchanged');
+    expect(readFileSync(AUTH, 'utf8')).toBe(credential('refreshed-here'));
   });
 
   it('stores the file again only when the CLI rewrote it', async () => {

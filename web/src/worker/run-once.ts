@@ -5,7 +5,7 @@ import { scanDueWorkflows } from '@/lib/workflows/schedule';
 import { sweepWorkflowRuns } from '@/lib/workflows/engine';
 import { runJob } from '@/lib/queue/runner';
 import { reclaimStaleJobs, SHARED_QUEUES } from '@/lib/queue/store';
-import { persistCodexAuth, restoreCodexAuth } from '@/lib/ai/codex-auth';
+import { persistCodexAuth, restoreCodexAuth, syncCodexAuth } from '@/lib/ai/codex-auth';
 import { writeFile } from 'node:fs/promises';
 import { JobStatus } from '@prisma/client';
 
@@ -132,13 +132,20 @@ async function main() {
         take: capacity,
         select: { id: true },
       });
+      // Another pass may have refreshed the credential since this one began.
+      if (due.length) await syncCodexAuth().catch(() => undefined);
       for (const job of due) {
         if (inFlight.has(job.id)) continue;
         inFlight.add(job.id);
         processed += 1;
         void runJob(job.id)
           .catch((error) => console.error('[run-once] job failed outside the runner', job.id, error))
-          .finally(() => inFlight.delete(job.id));
+          // Saved as soon as a job is done, not at the end of the pass: a
+          // pass that overlaps this one must see a refresh straight away.
+          .finally(() => {
+            inFlight.delete(job.id);
+            return persistCredential();
+          });
       }
       // Nothing due and nothing running. Before giving up the VM, look for a
       // retry about to come round — but only just round the corner.
@@ -207,6 +214,12 @@ async function main() {
   //
   // Leaving on our own terms is safe because abandoned jobs are reclaimed at
   // the start of the next pass, and the line above has already asked for one.
+  //
+  // The credential is saved first. Exiting here used to skip the save in
+  // main()'s finally, so every token the CLI refreshed was thrown away and
+  // the next pass reused the old refresh token — which gets the whole login
+  // revoked. That was why the ChatGPT credential kept dying.
+  await persistCredential();
   process.exit(0);
 }
 
