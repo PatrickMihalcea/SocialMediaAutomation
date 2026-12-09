@@ -91,8 +91,9 @@ export class ImageUseProvider implements AiProvider {
     // format from the extension.
     const referencePaths: Array<{ role: AiImageReference['role']; path: string }> = [];
     for (const [index, reference] of (input.references ?? []).entries()) {
-      const path = join(directory, `reference-${index}.${extensionFor(reference.mimeType)}`);
-      await writeFile(path, reference.data);
+      const small = await shrinkReference(reference.data);
+      const path = join(directory, `reference-${index}.${small ? 'jpg' : extensionFor(reference.mimeType)}`);
+      await writeFile(path, small ?? reference.data);
       referencePaths.push({ role: reference.role, path });
     }
 
@@ -432,3 +433,26 @@ function extensionFor(mimeType: string): string {
  * happens to contain brackets cannot be read as progress.
  */
 const PROGRESS_LINE = /^\s*\[\s*[\d.]+s\]\s*([A-Za-z][A-Za-z \-]{0,40})/;
+
+/**
+ * A reference as a high-quality JPEG no larger than it needs to be.
+ *
+ * A full-size generated PNG is around 3.5 MB of base64 on every request, and
+ * requests carrying one were the ones running out the CLI's five-minute
+ * budget. The model reads a reference for its look and layout, which a
+ * 1536-pixel JPEG at quality 90 carries just as well at a tenth of the size.
+ * Null when the bytes cannot be read as an image, so they are sent as they are.
+ */
+export async function shrinkReference(data: Buffer): Promise<Buffer | null> {
+  try {
+    const { default: sharp } = await import('sharp');
+    return await sharp(data)
+      .rotate()
+      .resize({ width: 1536, height: 1536, fit: 'inside', withoutEnlargement: true })
+      .flatten({ background: '#ffffff' })
+      .jpeg({ quality: 90, mozjpeg: true })
+      .toBuffer();
+  } catch {
+    return null;
+  }
+}

@@ -16,7 +16,7 @@ vi.mock('@/lib/env', () => ({
   },
 }));
 
-import { ImageUseProvider } from '@/lib/ai/providers/image-use';
+import { ImageUseProvider, shrinkReference } from '@/lib/ai/providers/image-use';
 import { AiCredentialError, AiError } from '@/lib/ai/types';
 import { env } from '@/lib/env';
 
@@ -461,5 +461,22 @@ describe('reference roles', () => {
     for (const flag of ['--ref', '--style-ref', '--composition-ref']) {
       expect(argv).not.toContain(flag);
     }
+  });
+});
+
+describe('shrinkReference', () => {
+  it('turns a large picture into a JPEG no wider than 1536 pixels', async () => {
+    const { default: sharp } = await import('sharp');
+    const big = await sharp({ create: { width: 2048, height: 3072, channels: 3, background: '#336699' } }).png().toBuffer();
+
+    const small = await shrinkReference(big);
+
+    const meta = await sharp(small!).metadata();
+    expect(meta.format).toBe('jpeg');
+    expect(Math.max(meta.width!, meta.height!)).toBe(1536);
+  });
+
+  it('leaves bytes it cannot read for the CLI to send as they are', async () => {
+    expect(await shrinkReference(Buffer.from('not an image'))).toBeNull();
   });
 });

@@ -117,7 +117,9 @@ const schema = z.object({
   /** Comma-separated saved style/character names to stack onto every prompt. */
   IMAGE_USE_STYLE: z.string().default(''),
   /** The CLI's own budget for one generation. Large images really do take minutes. */
-  IMAGE_USE_TIMEOUT_MS: z.coerce.number().int().positive().default(300_000),
+  // Seven minutes: a busy backend sometimes needs more than five for one
+  // picture, and a try that times out throws that whole wait away.
+  IMAGE_USE_TIMEOUT_MS: z.coerce.number().int().positive().default(420_000),
   /**
    * How long a run may sit in the CLI's cross-process queue before the budget
    * above even starts. The web backend allows one generation at a time machine
