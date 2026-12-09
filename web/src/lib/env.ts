@@ -117,9 +117,13 @@ const schema = z.object({
   /** Comma-separated saved style/character names to stack onto every prompt. */
   IMAGE_USE_STYLE: z.string().default(''),
   /** The CLI's own budget for one generation. Large images really do take minutes. */
-  // Seven minutes: a busy backend sometimes needs more than five for one
-  // picture, and a try that times out throws that whole wait away.
-  IMAGE_USE_TIMEOUT_MS: z.coerce.number().int().positive().default(420_000),
+  // Fifteen minutes. A picture made against a reference (a style image) is
+  // image-to-image, which ChatGPT takes far longer over than text-to-image:
+  // four to seventeen minutes was measured, against a minute and a half for
+  // seven plain ones. A try cut off at five or seven threw all of it away and
+  // started again. A wedged stream is still caught early by the CLI's own
+  // stall detector, so this only bounds requests that are actually working.
+  IMAGE_USE_TIMEOUT_MS: z.coerce.number().int().positive().default(900_000),
   /**
    * How long a run may sit in the CLI's cross-process queue before the budget
    * above even starts. The web backend allows one generation at a time machine
