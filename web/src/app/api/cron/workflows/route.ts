@@ -7,6 +7,7 @@ import { scanDuePosts } from '@/lib/publishing/engine';
 import { isWakeConfigured, wakeWorkerIfIdle } from '@/lib/queue/wake-remote-worker';
 import { reclaimStaleJobs, SHARED_QUEUES } from '@/lib/queue/store';
 import { sweepWorkflowRuns } from '@/lib/workflows/engine';
+import { computeNextDue, needsScan, readNextDue, writeNextDue } from '@/lib/scheduling/next-due';
 
 /**
  * Vercel Cron entry point for workflows. Long-running deployments use the
@@ -22,6 +23,14 @@ export async function GET(request: Request) {
   }
   if (request.headers.get('authorization') !== `Bearer ${env.CRON_SECRET}`) {
     return NextResponse.json({ error: 'Unauthorized.' }, { status: 401 });
+  }
+
+  // Most pings end here, without opening the database: nothing is due yet and
+  // no schedule changed. Querying on every ping kept Neon awake around the
+  // clock and spent its free month. See lib/scheduling/next-due.ts.
+  const cached = await readNextDue();
+  if (!needsScan(Date.now(), cached)) {
+    return NextResponse.json({ skipped: true, nextDueAt: cached?.at ? new Date(cached.at).toISOString() : null });
   }
 
   // The clock, and only the clock.
@@ -74,7 +83,11 @@ export async function GET(request: Request) {
     ? await drainAFew()
     : 0;
 
-  return NextResponse.json({ ...started, postsQueued: posts.queued, ...swept, reclaimed, woke, drained });
+  // Recorded last, after this pass has moved every slot it started.
+  const nextDueAt = await computeNextDue();
+  await writeNextDue(nextDueAt).catch((error: unknown) => console.error('[cron] could not record the next due time', error));
+
+  return NextResponse.json({ ...started, postsQueued: posts.queued, ...swept, reclaimed, woke, drained, nextDueAt: nextDueAt ? new Date(nextDueAt).toISOString() : null });
 }
 
 /**
