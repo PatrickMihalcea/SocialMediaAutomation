@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   workflowNodeRunFindFirst: vi.fn(),
   workflowNodeRunAssetDeleteMany: vi.fn(),
   workflowNodeFindMany: vi.fn(),
+  workflowRunFindMany: vi.fn(),
 }));
 
 vi.mock('@/lib/db', () => ({
@@ -39,6 +40,7 @@ vi.mock('@/lib/db', () => ({
     workflowNodeRunAsset: { deleteMany: mocks.workflowNodeRunAssetDeleteMany },
     workflowRun: {
       create: mocks.workflowRunCreate,
+      findMany: mocks.workflowRunFindMany,
       findUnique: mocks.workflowRunFindUnique,
       updateMany: mocks.workflowRunUpdateMany,
     },
@@ -66,7 +68,7 @@ vi.mock('@/lib/queue', () => ({ enqueue: mocks.enqueue }));
 vi.mock('@/lib/workflows/executors', () => ({ getExecutor: mocks.getExecutor }));
 vi.mock('@/lib/audit', () => ({ audit: mocks.audit }));
 
-import { cancelWorkflowRun, retryWorkflowNode, runWorkflowNode, startWorkflowRun, elapsedMs, unsweptProgress, withoutStrandedSteps } from '@/lib/workflows/engine';
+import { cancelWorkflowRun, retryWorkflowNode, runWorkflowNode, startWorkflowRun, elapsedMs, stopOverdueRuns, unsweptProgress, withoutStrandedSteps } from '@/lib/workflows/engine';
 
 describe('startWorkflowRun', () => {
   it('blocks runs when a publish step has no channels selected', async () => {
@@ -578,5 +580,32 @@ describe('elapsedMs', () => {
   it('measures an ordinary run exactly', () => {
     expect(elapsedMs(new Date(0), new Date(90_000))).toBe(90_000);
     expect(elapsedMs(null, new Date())).toBeNull();
+  });
+});
+
+describe('stopOverdueRuns', () => {
+  it('stops a run past the time limit, with the reason on the run and its steps', async () => {
+    const now = new Date('2026-12-11T22:00:00Z');
+    mocks.workflowRunFindMany.mockResolvedValueOnce([{ id: 'run-1', createdAt: new Date('2026-11-14T06:40:29Z') }]);
+    mocks.workflowNodeRunFindMany.mockResolvedValueOnce([{ id: 'step-1', jobId: 'job-1' }]);
+    mocks.workflowRunUpdateMany.mockResolvedValueOnce({ count: 1 });
+    mocks.workflowNodeRunUpdateMany.mockResolvedValueOnce({ count: 1 });
+    mocks.jobUpdateMany.mockResolvedValueOnce({ count: 1 });
+
+    expect(await stopOverdueRuns(now)).toBe(1);
+
+    const runUpdate = mocks.workflowRunUpdateMany.mock.calls.at(-1)![0];
+    expect(runUpdate.data.status).toBe('CANCELLED');
+    expect(runUpdate.data.error).toMatch(/still going after 12 hours/);
+    expect(runUpdate.data.durationMs).toBe(2_147_483_647);
+    expect(mocks.jobUpdateMany.mock.calls.at(-1)![0].where.id).toEqual({ in: ['job-1'] });
+  });
+
+  it('only looks at runs older than the limit', async () => {
+    const now = new Date('2026-12-11T22:00:00Z');
+    mocks.workflowRunFindMany.mockResolvedValueOnce([]);
+
+    expect(await stopOverdueRuns(now)).toBe(0);
+    expect(mocks.workflowRunFindMany.mock.calls.at(-1)![0].where.createdAt).toEqual({ lt: new Date('2026-12-11T10:00:00Z') });
   });
 });

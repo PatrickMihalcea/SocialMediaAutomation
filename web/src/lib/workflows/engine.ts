@@ -1018,8 +1018,78 @@ async function reclaimIfRequeued(nodeRunId: string): Promise<void> {
  * steps running with a stale heartbeat, and runs whose last step finished
  * between the status write and the settle.
  */
+/**
+ * How long a run may go on before it is stopped.
+ *
+ * The longest real run — several long clips rendered on the Mac — takes a
+ * few hours. A run past this is waiting on something that is not coming: a
+ * DreamScapes run sat "running" for a month on a step nothing would ever
+ * pick up, and settling it at last crashed the worker.
+ */
+export const RUN_TIME_LIMIT_MS = 12 * 60 * 60 * 1000;
+
+/**
+ * Stops runs that have gone past the time limit.
+ *
+ * Stopped as cancelled rather than failed, so a workflow set to restart failed
+ * runs does not start the same stuck run over again. The reason is written on
+ * the run and on every step it stopped.
+ */
+export async function stopOverdueRuns(now = new Date()): Promise<number> {
+  const overdue = await db.workflowRun.findMany({
+    where: {
+      status: { in: [WorkflowRunStatus.QUEUED, WorkflowRunStatus.RUNNING] },
+      createdAt: { lt: new Date(now.getTime() - RUN_TIME_LIMIT_MS) },
+    },
+    select: { id: true, createdAt: true },
+    take: 50,
+  });
+  const reason = `Stopped automatically: this run was still going after ${RUN_TIME_LIMIT_MS / 3_600_000} hours, so something it was waiting on was never going to finish.`;
+  let stopped = 0;
+  for (const run of overdue) {
+    const steps = await db.workflowNodeRun.findMany({
+      where: {
+        runId: run.id,
+        status: { in: [WorkflowNodeRunStatus.PENDING, WorkflowNodeRunStatus.QUEUED, WorkflowNodeRunStatus.RUNNING] },
+      },
+      select: { id: true, jobId: true },
+    });
+    const ended = await db.$transaction(async (tx) => {
+      const settled = await tx.workflowRun.updateMany({
+        where: { id: run.id, status: { in: [WorkflowRunStatus.QUEUED, WorkflowRunStatus.RUNNING] } },
+        data: {
+          status: WorkflowRunStatus.CANCELLED,
+          cancelledAt: now,
+          finishedAt: now,
+          durationMs: elapsedMs(run.createdAt, now),
+          error: reason,
+        },
+      });
+      if (settled.count === 0) return false;
+      await tx.workflowNodeRun.updateMany({
+        where: { id: { in: steps.map((step) => step.id) } },
+        data: { status: WorkflowNodeRunStatus.CANCELLED, finishedAt: now, error: reason },
+      });
+      await tx.job.updateMany({
+        where: {
+          status: { in: ['QUEUED', 'RUNNING'] },
+          id: { in: steps.flatMap((step) => (step.jobId ? [step.jobId] : [])) },
+        },
+        data: { status: 'CANCELLED', dedupeKey: null, completedAt: now },
+      });
+      return true;
+    });
+    if (!ended) continue;
+    console.log(`[workflow] stopped run ${run.id}: past the ${RUN_TIME_LIMIT_MS / 3_600_000} hour limit`);
+    stopped += 1;
+  }
+  return stopped;
+}
+
 export async function sweepWorkflowRuns(): Promise<{ requeued: number; settled: number }> {
   let requeued = 0;
+  // First, so nothing below spends effort requeueing a run that is over.
+  await stopOverdueRuns().catch((error: unknown) => console.error('[workflow] could not stop overdue runs', error));
 
   const stale = await db.workflowNodeRun.findMany({
     where: {
