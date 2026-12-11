@@ -1,5 +1,5 @@
 import 'server-only';
-import { MediaType, WorkflowRunStatus } from '@prisma/client';
+import { MediaType, Prisma, WorkflowNodeRunStatus, WorkflowRunStatus } from '@prisma/client';
 import { db } from '@/lib/db';
 import { storage } from '@/lib/storage';
 
@@ -69,4 +69,37 @@ export async function deleteOldRunFiles(now = new Date()): Promise<{ deleted: nu
     }
   }
   return { deleted, bytes };
+}
+
+/**
+ * Deletes the stills of draws whose step is no longer running.
+ *
+ * A step clears its own as each picture is decided. This catches the ones it
+ * never got the chance to: a worker pass killed mid-draw, a run cancelled or
+ * stopped by the time limit while nothing was working on it.
+ */
+export async function deleteStalePreviews(): Promise<number> {
+  const steps = await db.$queryRaw<Array<{ id: string; output: Prisma.JsonValue }>>`
+    select id, output from workflow_node_runs
+    where status::text not in (${WorkflowNodeRunStatus.RUNNING}, ${WorkflowNodeRunStatus.QUEUED})
+      and output::text like '%"previewKey"%'
+    limit 200`;
+  let deleted = 0;
+  for (const step of steps) {
+    const output = (step.output ?? {}) as Record<string, unknown>;
+    const keys: string[] = [];
+    const strip = (entries: unknown) => Array.isArray(entries)
+      ? entries.map((entry) => {
+          if (!entry || typeof entry !== 'object' || typeof (entry as { previewKey?: unknown }).previewKey !== 'string') return entry;
+          const { previewKey, ...rest } = entry as { previewKey: string };
+          keys.push(previewKey);
+          return rest;
+        })
+      : entries;
+    const next = { ...output, ...(output.log ? { log: strip(output.log) } : {}), ...(output._log ? { _log: strip(output._log) } : {}) };
+    await Promise.all(keys.map((key) => storage().delete(key).catch(() => undefined)));
+    await db.workflowNodeRun.update({ where: { id: step.id }, data: { output: next as Prisma.InputJsonValue } });
+    deleted += keys.length;
+  }
+  return deleted;
 }

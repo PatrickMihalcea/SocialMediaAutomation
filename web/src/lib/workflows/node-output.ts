@@ -103,6 +103,12 @@ export interface StepLogEntry {
   detail?: string;
   /** How long the thing the line reports took. */
   ms?: number;
+  /**
+   * A small still of a draw, kept only until its picture is decided. Stored
+   * as a key; the run page signs it into `previewUrl`.
+   */
+  previewKey?: string;
+  previewUrl?: string;
 }
 
 /** Most a step keeps, so a long run's output stays small. */

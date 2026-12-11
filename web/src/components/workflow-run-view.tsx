@@ -911,6 +911,13 @@ function StepLog({ entries, running }: { entries: StepLogEntry[]; running: boole
                 {entry.ms !== undefined && <span className="b88-caption">took {formatElapsed(entry.ms)}</span>}
               </p>
               {entry.detail && <p className="b88-caption mt-1 whitespace-pre-wrap break-words normal-case">{entry.detail}</p>}
+              {/* Shown only while its picture is being decided; the still is
+                  deleted, and drops out of the log, once it is. */}
+              {entry.previewUrl && (
+                <a href={entry.previewUrl} target="_blank" rel="noreferrer" className="mt-2 block w-28 transition-opacity hover:opacity-80">
+                  <MediaFrame ratio="9 / 16" tone="mint" type="image" src={entry.previewUrl} alt={entry.text} label={entry.text} />
+                </a>
+              )}
             </div>
           </li>
         ))}

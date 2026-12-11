@@ -10,6 +10,7 @@ import { WorkflowRunPager } from '@/components/workflow-run-pager';
 import { postsForRun } from '@/lib/workflows/run-posts';
 import { storage } from '@/lib/storage';
 import { hasReviewableOutput, nodeLog, nodeProgress } from '@/lib/workflows/node-output';
+import { withPreviewUrls } from '@/lib/workflows/log-previews';
 
 export const metadata = { title: 'Workflow run' };
 
@@ -70,6 +71,7 @@ async function RunDetail({
   const graph = toGraph(readSnapshot(run.graph));
   const posts = await postsForRun(ctx.workspace.id, run.nodeRuns);
   const previews = await previewUrls(run.nodeRuns);
+  const logs = new Map(await Promise.all(run.nodeRuns.map(async (node) => [node.id, await withPreviewUrls(nodeLog(node.output))] as const)));
   const neighbours = await neighbourRuns(ctx.workspace.id, workflowId, run.createdAt);
   const runHref = (id: string | null) => (id ? `/w/${slug}/workflows/${workflowId}/runs/${id}` : null);
 
@@ -123,7 +125,7 @@ async function RunDetail({
             error: node.error,
             hasOutput: hasReviewableOutput(node.output),
             progress: nodeProgress(node.output),
-            log: nodeLog(node.output),
+            log: logs.get(node.id) ?? [],
             produced: node.producedAssets.map((link) => ({
               id: link.mediaAsset.id,
               filename: link.mediaAsset.filename,

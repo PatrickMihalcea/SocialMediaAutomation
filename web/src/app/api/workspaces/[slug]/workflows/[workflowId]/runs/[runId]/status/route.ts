@@ -6,6 +6,7 @@ import { toAppError } from '@/lib/errors';
 import { postsForRun } from '@/lib/workflows/run-posts';
 import { storage } from '@/lib/storage';
 import { hasReviewableOutput, nodeLog, nodeProgress } from '@/lib/workflows/node-output';
+import { withPreviewUrls } from '@/lib/workflows/log-previews';
 
 /**
  * Live status for one run.
@@ -86,6 +87,8 @@ export async function GET(
      * nothing per poll beyond the bytes.
      */
     const previews = await signPreviews(run.nodeRuns);
+    // Each draw's still, signed the same way, while its picture is undecided.
+    const logs = new Map(await Promise.all(run.nodeRuns.map(async (node) => [node.id, await withPreviewUrls(nodeLog(node.output))] as const)));
 
     // An unchanged poll costs a 304 rather than a payload. Post state is folded
     // in deliberately: approving a post changes nothing on the node run, so
@@ -128,7 +131,7 @@ export async function GET(
           // itself is too big to re-send every poll.
           progress: nodeProgress(output),
           // Small lines, so re-sent with every poll while the step works.
-          log: nodeLog(output),
+          log: logs.get(node.id) ?? [],
           produced: producedAssets.map(({ mediaAsset: asset }) => ({
             id: asset.id,
             filename: asset.filename,

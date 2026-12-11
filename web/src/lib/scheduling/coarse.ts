@@ -2,7 +2,7 @@ import 'server-only';
 import { enqueue } from '@/lib/queue';
 import { expandAllRecurrences } from '@/lib/scheduling/recurrence';
 import { db } from '@/lib/db';
-import { deleteOldRunFiles } from '@/lib/media/cleanup';
+import { deleteOldRunFiles, deleteStalePreviews } from '@/lib/media/cleanup';
 
 /**
  * The slow-cadence upkeep: recurrence expansion and analytics refresh.
@@ -30,5 +30,10 @@ export async function runCoarseUpkeep(): Promise<{ expanded: number; analytics: 
     console.error('[upkeep] could not clean up old run files', error);
     return { deleted: 0 };
   });
-  return { expanded: typeof expanded === 'number' ? expanded : 0, analytics, cleaned };
+  // Stills of failed draws whose step ended without clearing them.
+  const previews = await deleteStalePreviews().catch((error: unknown) => {
+    console.error('[upkeep] could not clean up draw previews', error);
+    return 0;
+  });
+  return { expanded: typeof expanded === 'number' ? expanded : 0, analytics, cleaned: cleaned + previews };
 }

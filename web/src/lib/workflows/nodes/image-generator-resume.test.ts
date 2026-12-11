@@ -226,7 +226,16 @@ describe('making pictures side by side', () => {
         });
       });
     });
-    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    // Until the next draw has started or the queue stops moving: saving a
+    // draw's preview still takes a few turns of the event loop.
+    const settle = async () => {
+      let before = -1;
+      for (let turn = 0; turn < 50; turn++) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (waiting.length && waiting.length === before) return;
+        before = waiting.length;
+      }
+    };
     return { waiting, peak: () => peak, settle };
   }
 

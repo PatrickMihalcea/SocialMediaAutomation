@@ -101,6 +101,34 @@ export async function run(ctx: NodeRunContext): Promise<Record<string, unknown>>
     if (log.length > STEP_LOG_LIMIT) log.splice(0, log.length - STEP_LOG_LIMIT);
     void record().catch(() => {});
   };
+  // A small still of each draw, shown on the run page while its picture is
+  // being decided and deleted the moment it is: the failed ones are worth
+  // seeing while it works, and not worth paying to keep.
+  let previewCount = 0;
+  const savePreview = async (data: Buffer): Promise<string | undefined> => {
+    try {
+      const { default: sharp } = await import('sharp');
+      const still = await sharp(data).resize({ width: 512, height: 512, fit: 'inside' }).jpeg({ quality: 75 }).toBuffer();
+      const key = `system/previews/${ctx.nodeRunId}/${++previewCount}-${Date.now()}.jpg`;
+      await storage().put(key, still, 'image/jpeg');
+      return key;
+    } catch {
+      return undefined;
+    }
+  };
+  /** Deletes the stills for one picture, or all of them, and drops them from the log. */
+  const clearPreviews = async (item?: number) => {
+    const keys: string[] = [];
+    for (const entry of log) {
+      if (entry.previewKey && (item === undefined || entry.item === item)) {
+        keys.push(entry.previewKey);
+        delete entry.previewKey;
+      }
+    }
+    if (!keys.length) return;
+    await Promise.all(keys.map((key) => storage().delete(key).catch(() => undefined)));
+    void record().catch(() => {});
+  };
   const snapshot = () => {
     const images = slots.filter((id): id is string => Boolean(id));
     const since = inFlight.size ? Math.min(...inFlight.values()) : undefined;
@@ -166,7 +194,8 @@ export async function run(ctx: NodeRunContext): Promise<Record<string, unknown>>
         note({ item: index + 1, text: attempt > 1 ? `${label}: trying again after a refusal (${attempt - 1} of ${REFUSAL_RETRIES})` : `${label}: started` });
         try {
           const made = await once();
-          note({ item: index + 1, text: `${label}: picture made`, ms: Date.now() - started });
+          const ms = Date.now() - started;
+          note({ item: index + 1, text: `${label}: picture made`, ms, previewKey: await savePreview(made.data) });
           return made;
         } catch (error) {
           const refused = isRefusal(error);
@@ -255,6 +284,8 @@ export async function run(ctx: NodeRunContext): Promise<Record<string, unknown>>
   // longer than the sweeper waits — a large ComfyUI render on a laptop with
   // no step progress to report. Alive is alive, whatever it is saying.
   const beat = setInterval(() => void ctx.heartbeat(), 60_000);
+  // Stills left by an attempt of this step that stopped part-way.
+  await clearPreviews();
   let failure: unknown = null;
   let next = 0;
   // Each lane takes the next missing picture until none are left. A failure
@@ -276,6 +307,8 @@ export async function run(ctx: NodeRunContext): Promise<Record<string, unknown>>
         note({ item: index + 1, tone: 'error', text: 'Gave up on this picture for this attempt', detail: errorText(error).slice(0, 600) });
       } finally {
         inFlight.delete(index);
+        // Decided, one way or the other: its stills have done their job.
+        await clearPreviews(index + 1);
       }
       // Persisted per item, so the work survives a crash on the next one.
       await record();

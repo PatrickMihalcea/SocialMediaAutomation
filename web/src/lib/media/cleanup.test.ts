@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const dbMock = vi.hoisted(() => ({
   workflowNode: { findMany: vi.fn() },
   mediaAsset: { findMany: vi.fn(), delete: vi.fn() },
+  workflowNodeRun: { update: vi.fn() },
+  $queryRaw: vi.fn(),
 }));
 const storageMock = vi.hoisted(() => ({ delete: vi.fn() }));
 
@@ -10,7 +12,7 @@ vi.mock('server-only', () => ({}));
 vi.mock('@/lib/db', () => ({ db: dbMock }));
 vi.mock('@/lib/storage', () => ({ storage: () => storageMock }));
 
-import { deleteOldRunFiles } from '@/lib/media/cleanup';
+import { deleteOldRunFiles, deleteStalePreviews } from '@/lib/media/cleanup';
 
 const asset = (id: string, extra: Record<string, unknown> = {}) => ({ id, size: 1000, storageKey: `k/${id}`, thumbnailKey: null, ...extra });
 
@@ -57,5 +59,25 @@ describe('deleteOldRunFiles', () => {
 
     expect(result.deleted).toBe(0);
     expect(dbMock.mediaAsset.delete).not.toHaveBeenCalled();
+  });
+});
+
+describe('deleteStalePreviews', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    storageMock.delete.mockResolvedValue(undefined);
+    dbMock.workflowNodeRun.update.mockResolvedValue({});
+  });
+
+  it('deletes the stills a finished step left behind and drops them from its log', async () => {
+    dbMock.$queryRaw.mockResolvedValue([{
+      id: 'step-1',
+      output: { images: [], _log: [{ at: 1, text: 'First draw: picture made', previewKey: 'system/previews/step-1/1.jpg' }, { at: 2, text: 'Picture test failed', score: 3 }] },
+    }]);
+
+    expect(await deleteStalePreviews()).toBe(1);
+    expect(storageMock.delete).toHaveBeenCalledWith('system/previews/step-1/1.jpg');
+    const saved = dbMock.workflowNodeRun.update.mock.calls[0][0].data.output;
+    expect(saved._log).toEqual([{ at: 1, text: 'First draw: picture made' }, { at: 2, text: 'Picture test failed', score: 3 }]);
   });
 });
