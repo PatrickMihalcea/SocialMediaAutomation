@@ -66,7 +66,7 @@ vi.mock('@/lib/queue', () => ({ enqueue: mocks.enqueue }));
 vi.mock('@/lib/workflows/executors', () => ({ getExecutor: mocks.getExecutor }));
 vi.mock('@/lib/audit', () => ({ audit: mocks.audit }));
 
-import { cancelWorkflowRun, retryWorkflowNode, runWorkflowNode, startWorkflowRun, unsweptProgress, withoutStrandedSteps } from '@/lib/workflows/engine';
+import { cancelWorkflowRun, retryWorkflowNode, runWorkflowNode, startWorkflowRun, elapsedMs, unsweptProgress, withoutStrandedSteps } from '@/lib/workflows/engine';
 
 describe('startWorkflowRun', () => {
   it('blocks runs when a publish step has no channels selected', async () => {
@@ -566,5 +566,17 @@ describe('withoutStrandedSteps', () => {
     const kept = withoutStrandedSteps(graph).nodes.map((n) => n.id);
     expect(kept).toContain('publish');
     expect(kept).toContain('draft');
+  });
+});
+
+describe('elapsedMs', () => {
+  it('caps a month-long run to what the duration column holds', () => {
+    const started = new Date('2026-11-14T06:40:29Z');
+    expect(elapsedMs(started, new Date('2026-12-11T21:29:28Z'))).toBe(2_147_483_647);
+  });
+
+  it('measures an ordinary run exactly', () => {
+    expect(elapsedMs(new Date(0), new Date(90_000))).toBe(90_000);
+    expect(elapsedMs(null, new Date())).toBeNull();
   });
 });

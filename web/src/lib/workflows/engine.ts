@@ -438,7 +438,7 @@ async function buildContext(
 
 async function completeNode(nodeRun: WorkflowNodeRun, output: Record<string, unknown>): Promise<void> {
   const finishedAt = new Date();
-  const durationMs = nodeRun.startedAt ? finishedAt.getTime() - nodeRun.startedAt.getTime() : null;
+  const durationMs = elapsedMs(nodeRun.startedAt, finishedAt);
 
   const settled = await db.workflowNodeRun.updateMany({
     where: { id: nodeRun.id, status: WorkflowNodeRunStatus.RUNNING },
@@ -526,7 +526,7 @@ async function handleNodeFailure(
         status: WorkflowNodeRunStatus.FAILED,
         error: message,
         finishedAt,
-        durationMs: nodeRun.startedAt ? finishedAt.getTime() - nodeRun.startedAt.getTime() : null,
+        durationMs: elapsedMs(nodeRun.startedAt, finishedAt),
       },
     });
     if (failed.count === 0) return;
@@ -590,7 +590,7 @@ async function giveUpOnNodeRun(
         status: WorkflowNodeRunStatus.FAILED,
         error: message,
         finishedAt,
-        durationMs: nodeRun.startedAt ? finishedAt.getTime() - nodeRun.startedAt.getTime() : null,
+        durationMs: elapsedMs(nodeRun.startedAt, finishedAt),
       },
     });
     if (failed.count === 0) return;
@@ -644,7 +644,7 @@ export async function settleRun(runId: string): Promise<void> {
     data: {
       status,
       finishedAt,
-      durationMs: run.startedAt ? finishedAt.getTime() - run.startedAt.getTime() : null,
+      durationMs: elapsedMs(run.startedAt, finishedAt),
     },
   });
   if (settled.count === 0) return;
@@ -1124,9 +1124,26 @@ export async function sweepWorkflowRuns(): Promise<{ requeued: number; settled: 
     select: { id: true },
     take: 50,
   });
-  for (const run of unsettled) await settleRun(run.id);
+  // One run that cannot be settled must not stop the sweep, or the worker
+  // pass that called it, and with it every other run.
+  for (const run of unsettled) {
+    await settleRun(run.id).catch((error: unknown) => console.error('[workflow] could not settle run', run.id, error));
+  }
 
   return { requeued, settled: unsettled.length };
+}
+
+/**
+ * Milliseconds between two times, capped to fit the 32-bit duration columns.
+ *
+ * A run left stuck for a month came to 2.6 billion milliseconds, past what
+ * the column holds, and the failed write crashed every worker pass that tried
+ * to settle it. Anything that long is "about 24 days" for every purpose.
+ */
+const MAX_DURATION_MS = 2_147_483_647;
+export function elapsedMs(startedAt: Date | null, finishedAt: Date): number | null {
+  if (!startedAt) return null;
+  return Math.min(MAX_DURATION_MS, Math.max(0, finishedAt.getTime() - startedAt.getTime()));
 }
 
 /**
