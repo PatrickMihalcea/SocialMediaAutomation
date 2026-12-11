@@ -9,7 +9,7 @@ import { WorkflowRunView } from '@/components/workflow-run-view';
 import { WorkflowRunPager } from '@/components/workflow-run-pager';
 import { postsForRun } from '@/lib/workflows/run-posts';
 import { storage } from '@/lib/storage';
-import { hasReviewableOutput, nodeProgress } from '@/lib/workflows/node-output';
+import { hasReviewableOutput, nodeLog, nodeProgress } from '@/lib/workflows/node-output';
 
 export const metadata = { title: 'Workflow run' };
 
@@ -123,6 +123,7 @@ async function RunDetail({
             error: node.error,
             hasOutput: hasReviewableOutput(node.output),
             progress: nodeProgress(node.output),
+            log: nodeLog(node.output),
             produced: node.producedAssets.map((link) => ({
               id: link.mediaAsset.id,
               filename: link.mediaAsset.filename,

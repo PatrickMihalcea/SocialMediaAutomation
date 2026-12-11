@@ -11,6 +11,7 @@ import { PermanentJobError } from '@/lib/queue/runner';
 import type { NodeRunContext } from '@/lib/workflows/node-context';
 import type { AiImageReference } from '@/lib/ai/types';
 import { loadReferenceImage } from '@/lib/workflows/nodes/reference-image';
+import { nodeLog, STEP_LOG_LIMIT, type StepLogEntry } from '@/lib/workflows/node-output';
 
 export interface Config {
   size: ImageSize;
@@ -92,12 +93,21 @@ export async function run(ctx: NodeRunContext): Promise<Record<string, unknown>>
   // picture wedged look identical from the outside.
   const inFlight = new Map<number, number>();
   let stage = 'starting';
+  // Everything that happened, kept across attempts of this step so a retry
+  // adds to the story rather than starting it again.
+  const log: StepLogEntry[] = nodeLog(ctx.previousOutput).slice(-STEP_LOG_LIMIT);
+  const note = (entry: Omit<StepLogEntry, 'at'>) => {
+    log.push({ at: Date.now(), ...entry });
+    if (log.length > STEP_LOG_LIMIT) log.splice(0, log.length - STEP_LOG_LIMIT);
+    void record().catch(() => {});
+  };
   const snapshot = () => {
     const images = slots.filter((id): id is string => Boolean(id));
     const since = inFlight.size ? Math.min(...inFlight.values()) : undefined;
     return {
       images,
       _slots: slots,
+      _log: log,
       _progress: {
         done: images.length,
         total: prompts.length,
@@ -150,18 +160,31 @@ export async function run(ctx: NodeRunContext): Promise<Record<string, unknown>>
     // and the same prompt is often drawn on the next. Retried here, at once,
     // rather than failing the step and waiting for the next worker pass to
     // redo everything.
-    const draw = async () => {
+    const draw = async (label: string) => {
       for (let attempt = 1; ; attempt++) {
+        const started = Date.now();
+        note({ item: index + 1, text: attempt > 1 ? `${label}: trying again after a refusal (${attempt - 1} of ${REFUSAL_RETRIES})` : `${label}: started` });
         try {
-          return await once();
+          const made = await once();
+          note({ item: index + 1, text: `${label}: picture made`, ms: Date.now() - started });
+          return made;
         } catch (error) {
-          if (attempt > REFUSAL_RETRIES || !isRefusal(error)) throw error;
+          const refused = isRefusal(error);
+          note({
+            item: index + 1,
+            tone: 'error',
+            text: `${label}: ${refused ? 'refused by the model' : 'failed'}`,
+            detail: errorText(error).slice(0, 600),
+            ms: Date.now() - started,
+          });
+          if (attempt > REFUSAL_RETRIES || !refused) throw error;
           console.log(`[image] picture ${index + 1} was refused (${errorText(error).slice(0, 200)}); trying again`);
           say('trying again after a refusal');
         }
       }
     };
-    let result = await draw();
+    const redraws = question && provider !== 'mock' ? (config.redrawAttempts ?? 2) : 0;
+    let result = await draw('First draw');
 
     // Asked about each picture, and redrawn on a no. The last attempt is used
     // whatever it says, so a run never stalls on a question it cannot satisfy.
@@ -171,15 +194,30 @@ export async function run(ctx: NodeRunContext): Promise<Record<string, unknown>>
       let best: { result: typeof result; score: number } | null = null;
       for (let attempt = 0; ; attempt++) {
         say('testing the picture');
+        const testStarted = Date.now();
         const check = await checkPicture(result.data, prompts[index], question);
-        if (!check) break;
+        if (!check) {
+          note({ item: index + 1, tone: 'error', text: 'Picture test could not run, so this picture is used as it is', ms: Date.now() - testStarted });
+          break;
+        }
         checks.push({ picture: index + 1, attempt: attempt + 1, pass: check.pass, reason: check.reason, score: check.score });
+        note({
+          item: index + 1,
+          tone: check.pass ? 'pass' : 'fail',
+          text: `Picture test ${check.pass ? 'passed' : 'failed'} on ${attempt === 0 ? 'the first draw' : `redraw ${attempt}`}`,
+          score: check.score,
+          detail: check.reason,
+          ms: Date.now() - testStarted,
+        });
         console.log(`[check] picture ${index + 1}, attempt ${attempt + 1}: ${check.pass ? 'pass' : 'fail'} (${check.score}/10). ${check.reason}`);
         if (check.pass) { best = null; break; }
         if (!best || check.score > best.score) best = { result, score: check.score };
-        if (attempt >= (config.redrawAttempts ?? 2)) break;
+        if (attempt >= redraws) {
+          note({ item: index + 1, tone: 'fail', text: `No redraws left; using the best attempt (scored ${best.score}/10)` });
+          break;
+        }
         say('redrawing after a failed test');
-        result = await draw();
+        result = await draw(`Redraw ${attempt + 1} of ${redraws}`);
       }
       if (best) result = best.result;
     }
@@ -191,6 +229,7 @@ export async function run(ctx: NodeRunContext): Promise<Record<string, unknown>>
       : filenameFromPrompt(prompt, extension, `image-${index + 1}`);
     const key = mediaKey(ctx.workspaceId, filename);
     await storage().put(key, result.data, result.mimeType);
+    note({ item: index + 1, tone: 'pass', text: 'Saved to the library' });
 
     const asset = await db.mediaAsset.create({
       data: {
@@ -234,6 +273,7 @@ export async function run(ctx: NodeRunContext): Promise<Record<string, unknown>>
         await ctx.emitAssets('images', [slots[index]!]);
       } catch (error) {
         failure ??= error;
+        note({ item: index + 1, tone: 'error', text: 'Gave up on this picture for this attempt', detail: errorText(error).slice(0, 600) });
       } finally {
         inFlight.delete(index);
       }
@@ -254,6 +294,7 @@ export async function run(ctx: NodeRunContext): Promise<Record<string, unknown>>
     titles: titles.slice(0, images.length),
     // Every answer the check gave, so a redraw or a let-through can be read.
     ...(checks.length ? { checks } : {}),
+    ...(log.length ? { log } : {}),
   };
 }
 

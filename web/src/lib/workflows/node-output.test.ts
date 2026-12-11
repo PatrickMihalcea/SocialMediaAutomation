@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hasReviewableOutput, nodeProgress, progressPercent, reviewableOutput } from '@/lib/workflows/node-output';
+import { hasReviewableOutput, nodeLog, nodeProgress, progressPercent, reviewableOutput } from '@/lib/workflows/node-output';
 
 const ID = '3f2504e0-4f89-11d3-9a0c-0305e82c3301';
 const OTHER = '9c858901-8a57-4791-81fe-4c455b099bc9';
@@ -102,5 +102,18 @@ describe('a step\'s percentage', () => {
 
   it('says nothing without an expected time', () => {
     expect(progressPercent({ done: 1, total: 4 }, 0)).toBeNull();
+  });
+});
+
+describe('nodeLog', () => {
+  it('reads the live log while a step runs and the kept one after', () => {
+    const entry = { at: 1, text: 'First draw: started', item: 1 };
+    expect(nodeLog({ _log: [entry] })).toEqual([entry]);
+    expect(nodeLog({ log: [entry], _log: [] })).toEqual([entry]);
+  });
+
+  it('drops anything that is not a log line', () => {
+    expect(nodeLog({ log: [{ at: 'yesterday', text: 'x' }, null, { at: 2, text: 'kept', score: 4 }] })).toEqual([{ at: 2, text: 'kept', score: 4 }]);
+    expect(nodeLog(null)).toEqual([]);
   });
 });

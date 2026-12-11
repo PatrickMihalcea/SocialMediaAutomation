@@ -82,13 +82,24 @@ describe('resuming a part-finished image step', () => {
 
     await run(ctx);
 
-    // Twice per image: once on starting it, so a picture that never comes
-    // back is visible while it is happening rather than only afterwards, and
-    // once on finishing it.
-    expect(ctx.saveProgress).toHaveBeenCalledTimes(8);
+    // On starting and finishing each image at least, so a picture that never
+    // comes back is visible while it is happening; each log line saves too.
+    const calls = vi.mocked(ctx.saveProgress).mock.calls as Array<[{ _progress: { done: number } }]>;
+    expect(calls.length).toBeGreaterThanOrEqual(8);
+    const doneCounts = calls.map(([state]) => state._progress.done);
+    expect(new Set(doneCounts)).toEqual(new Set([0, 1, 2, 3, 4]));
     expect(ctx.saveProgress).toHaveBeenLastCalledWith(
       expect.objectContaining({ _progress: expect.objectContaining({ done: 4, total: 4 }) }),
     );
+  });
+
+  it('logs each draw and the save, and keeps the log in the output', async () => {
+    const ctx = context(null);
+
+    const output = await run(ctx) as { log: Array<{ text: string; item?: number }> };
+
+    const first = output.log.filter((entry) => entry.item === 1).map((entry) => entry.text);
+    expect(first).toEqual(['First draw: started', 'First draw: picture made', 'Saved to the library']);
   });
 
   /** Select items' First selected sends one prompt, not a list. */

@@ -16,7 +16,7 @@ import {
   isNodeTerminal,
   isRunTerminal,
 } from '@/lib/workflows/labels';
-import { progressPercent } from '@/lib/workflows/node-output';
+import { progressPercent, type StepLogEntry } from '@/lib/workflows/node-output';
 
 interface ProducedAsset {
   id: string;
@@ -54,6 +54,8 @@ interface NodeRun {
   hasOutput?: boolean;
   /** How far through its set a step that counts its own work has got. */
   progress?: { done: number; total: number; stage?: string; since?: number; expectedMs?: number } | null;
+  /** What the step did, line by line: draws, picture tests, redraws, errors. */
+  log?: StepLogEntry[];
 }
 
 interface RunStatus {
@@ -459,6 +461,7 @@ export function WorkflowRunView({
                         {node.error}
                       </p>
                     )}
+                    {!!node.log?.length && <StepLog entries={node.log} running={node.status === 'RUNNING'} />}
                     {/*
                       "Passed" on a publish step that has not published anything
                       is the most misleading thing this view could say. The step
@@ -860,6 +863,62 @@ function StepThrough({
  * can legitimately take minutes, so a number is the only way to tell a slow
  * one from a stuck one without waiting to find out.
  */
+const LOG_TONE: Record<NonNullable<StepLogEntry['tone']>, 'mint' | 'coral' | 'cream' | 'neutral'> = {
+  pass: 'mint',
+  fail: 'coral',
+  error: 'cream',
+  info: 'neutral',
+};
+
+/**
+ * Everything a step recorded as it worked: each draw, each picture test with
+ * its score and reason, each redraw and error, newest last.
+ *
+ * Open while the step runs, so what it is doing is in view; closed once it
+ * has finished, with the totals in the summary line.
+ */
+function StepLog({ entries, running }: { entries: StepLogEntry[]; running: boolean }) {
+  const tests = entries.filter((entry) => entry.score !== undefined);
+  const passed = tests.filter((entry) => entry.tone === 'pass').length;
+  const scores = tests.map((entry) => entry.score!);
+  const summary = [
+    `${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}`,
+    tests.length ? `${tests.length} picture ${tests.length === 1 ? 'test' : 'tests'}, ${passed} passed` : null,
+    scores.length ? `best score ${Math.max(...scores)}/10` : null,
+  ].filter(Boolean).join(' · ');
+  return (
+    <details className="group mt-3 rounded-md bg-surface-soft" open={running}>
+      <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-3 px-3 py-2">
+        <span className="b88-caption">Activity · {summary}</span>
+        <ChevronRight size={15} strokeWidth={1.75} className="shrink-0 transition-transform group-open:rotate-90" aria-hidden="true" />
+      </summary>
+      <ol className="max-h-96 list-none space-y-2 overflow-y-auto border-t border-hairline px-3 py-3">
+        {entries.map((entry, index) => (
+          <li key={`${entry.at}-${index}`} className="grid min-w-0 grid-cols-[4.5rem_minmax(0,1fr)] gap-3">
+            <span className="b88-caption tabular-nums pt-0.5">
+              {new Date(entry.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+            </span>
+            <div className="min-w-0">
+              <p className="b88-body-sm flex flex-wrap items-center gap-2">
+                {entry.item !== undefined && <span className="b88-caption">Picture {entry.item}</span>}
+                <span>{entry.text}</span>
+                {entry.score !== undefined && (
+                  <Badge tone={LOG_TONE[entry.tone ?? 'info']}>{entry.score}/10</Badge>
+                )}
+                {entry.score === undefined && entry.tone && entry.tone !== 'info' && entry.tone !== 'pass' && (
+                  <Badge tone={LOG_TONE[entry.tone]}>{entry.tone === 'fail' ? 'Failed' : 'Error'}</Badge>
+                )}
+                {entry.ms !== undefined && <span className="b88-caption">took {formatElapsed(entry.ms)}</span>}
+              </p>
+              {entry.detail && <p className="b88-caption mt-1 whitespace-pre-wrap break-words normal-case">{entry.detail}</p>}
+            </div>
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
+}
+
 function stageOf(progress: { stage?: string; since?: number }, nowMs: number): string {
   if (!progress.stage) return '';
   const waited = progress.since ? formatElapsed(nowMs - progress.since) : null;

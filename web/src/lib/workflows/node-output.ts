@@ -89,6 +89,40 @@ export function nodeProgress(output: unknown): NodeProgress | null {
   };
 }
 
+/** One line of what a step did, in the order it happened. */
+export interface StepLogEntry {
+  /** Epoch ms. */
+  at: number;
+  text: string;
+  /** Which picture in the set, from 1, when the line is about one. */
+  item?: number;
+  tone?: 'info' | 'pass' | 'fail' | 'error';
+  /** The picture test's score out of 10. */
+  score?: number;
+  /** The picture test's reason, or an error's text. */
+  detail?: string;
+  /** How long the thing the line reports took. */
+  ms?: number;
+}
+
+/** Most a step keeps, so a long run's output stays small. */
+export const STEP_LOG_LIMIT = 300;
+
+/**
+ * A step's log, from `_log` while it runs or `log` once it has finished.
+ *
+ * Client-safe, like the rest of this module.
+ */
+export function nodeLog(output: unknown): StepLogEntry[] {
+  if (typeof output !== 'object' || output === null) return [];
+  const raw = (output as { log?: unknown; _log?: unknown }).log ?? (output as { _log?: unknown })._log;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((entry): entry is StepLogEntry =>
+    typeof entry === 'object' && entry !== null
+    && typeof (entry as StepLogEntry).at === 'number'
+    && typeof (entry as StepLogEntry).text === 'string');
+}
+
 /**
  * How far through a step is, 0 to 100: the items done plus the share of the
  * current one its expected time says has passed. Held at 99 until the step
