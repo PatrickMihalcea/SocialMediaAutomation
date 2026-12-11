@@ -25,9 +25,20 @@ export interface RunBar {
   status: WorkflowRunStatus;
   startedAt: string | null;
   durationMs: number | null;
+  /**
+   * Working time of the original pass, then of each rerun, in milliseconds.
+   * Drawn stacked; empty for a run no step of which has started.
+   */
+  segments?: number[];
   trigger: string;
   error: string | null;
   nodes: RunNodeCell[];
+}
+
+/** The time a bar stands for: working time where known, the run's own otherwise. */
+function workedMs(run: RunBar): number | null {
+  if (run.segments?.length) return run.segments.reduce((sum, ms) => sum + ms, 0);
+  return run.durationMs;
 }
 
 export interface LaneNode {
@@ -107,7 +118,7 @@ export function WorkflowRunsChart({
   // tooltip is too slow to appear and too terse to say anything useful.
   const [hovered, setHovered] = useState<{ lane: string; run: RunBar; cell: RunNodeCell | undefined } | null>(null);
 
-  const { max, ticks } = useMemo(() => scaleFor(runs.map((r) => r.durationMs ?? 0)), [runs]);
+  const { max, ticks } = useMemo(() => scaleFor(runs.map((r) => workedMs(r) ?? 0)), [runs]);
 
   /*
     Which columns get a date under them.
@@ -236,9 +247,12 @@ export function WorkflowRunsChart({
 
               <div className="absolute inset-0 flex items-end">
                 {runs.map((run) => {
-                  const height = run.durationMs
-                    ? Math.max((run.durationMs / max) * CHART_HEIGHT, MIN_BAR)
+                  const worked = workedMs(run);
+                  const height = worked
+                    ? Math.max((worked / max) * CHART_HEIGHT, MIN_BAR)
                     : MIN_BAR;
+                  const parts = run.segments && run.segments.length > 1 && worked ? run.segments : null;
+                  const fill = run.id === selected ? 'var(--primary)' : RUN_FILL[run.status];
                   const isSelected = run.id === selected;
                   return (
                     <Link
@@ -251,14 +265,30 @@ export function WorkflowRunsChart({
                       className={`${COLUMN} flex h-full items-end justify-center px-[3px] transition-opacity hover:opacity-80`}
                     >
                       <span
-                        className="block w-full max-w-[16px] rounded-t-[2px]"
+                        className="flex w-full max-w-[16px] flex-col-reverse overflow-hidden rounded-t-[2px]"
                         style={{
                           height,
                           // Selected is the primary surface, never a colour tint.
-                          background: isSelected ? 'var(--primary)' : RUN_FILL[run.status],
+                          // With reruns the bands carry the fill themselves.
+                          background: parts ? 'transparent' : fill,
                           border: `1px solid ${isSelected ? 'var(--primary)' : 'var(--hairline)'}`,
                         }}
-                      />
+                      >
+                        {/* Each rerun sits on the original as its own band,
+                            set off by a line and a lighter fill. */}
+                        {parts?.map((ms, index) => (
+                          <span
+                            key={index}
+                            className="block w-full shrink-0"
+                            style={{
+                              height: `${(ms / worked!) * 100}%`,
+                              opacity: index === 0 ? 1 : 0.55,
+                              borderTop: index === 0 ? undefined : '2px solid var(--canvas)',
+                              background: fill,
+                            }}
+                          />
+                        ))}
+                      </span>
                     </Link>
                   );
                 })}
@@ -364,7 +394,7 @@ export function WorkflowRunsChart({
             <Badge tone={RUN_STATUS_TONE[active.status]}>{RUN_STATUS_LABEL[active.status]}</Badge>
             <span className="b88-caption">
               {active.startedAt ? fullLabel(active.startedAt, timezone) : 'NOT STARTED'}
-              {active.durationMs ? ` · ${formatElapsed(active.durationMs)}` : ''}
+              {workedMs(active) ? ` · ${describeWorked(active)}` : ''}
               {` · ${active.nodes.filter((n) => n.status === 'SUCCEEDED').length}/${active.nodes.length} STEPS`}
             </span>
           </div>
@@ -395,7 +425,8 @@ function scaleFor(durations: number[]): { max: number; ticks: number[] } {
   const longest = Math.max(...durations, 1);
   const steps = [
     1_000, 5_000, 15_000, 30_000, 60_000, 2 * 60_000, 5 * 60_000, 10 * 60_000,
-    15 * 60_000, 30 * 60_000, 60 * 60_000, 2 * 60 * 60_000,
+    15 * 60_000, 30 * 60_000, 60 * 60_000, 2 * 60 * 60_000, 6 * 60 * 60_000,
+    12 * 60 * 60_000, 24 * 60 * 60_000, 7 * 24 * 60 * 60_000,
   ];
   // Aim for two to four gridlines: enough to read a height off, few enough to
   // stay quiet behind the bars.
@@ -412,8 +443,14 @@ function scaleFor(durations: number[]): { max: number; ticks: number[] } {
 
 function runTitle(run: RunBar, timezone: string): string {
   const when = run.startedAt ? fullLabel(run.startedAt, timezone) : 'not started';
-  const took = run.durationMs ? formatElapsed(run.durationMs) : 'no duration';
+  const took = workedMs(run) ? describeWorked(run) : 'no duration';
   return `${RUN_STATUS_LABEL[run.status]} · ${when} · ${took}`;
+}
+
+/** "12m", or "12m + rerun 3m" when the run was played again later. */
+function describeWorked(run: RunBar): string {
+  const [first, ...reruns] = run.segments?.length ? run.segments : [run.durationMs ?? 0];
+  return [formatElapsed(first), ...reruns.map((ms) => `rerun ${formatElapsed(ms)}`)].join(' + ').toUpperCase();
 }
 
 function cellTitle(laneName: string, cell: RunNodeCell | undefined): string {

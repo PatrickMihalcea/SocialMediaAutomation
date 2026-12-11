@@ -1,6 +1,7 @@
 import { Suspense } from 'react';
 import { WorkflowRetrySettings } from '@/components/workflow-retry-settings';
 import { describeStepRun } from '@/lib/workflows/step-summary';
+import { runSegments } from '@/lib/workflows/run-segments';
 import Link from 'next/link';
 import { Badge, Button, EmptyState, StatusMessage } from '@/bridge88/components';
 import { requireWorkspace } from '@/lib/auth/guard';
@@ -68,6 +69,7 @@ async function WorkflowDetail({
               select: {
                 nodeId: true, nodeType: true, status: true, durationMs: true, error: true,
                 attempt: true, maxAttempts: true, startedAt: true, queuedAt: true, output: true,
+                finishedAt: true,
               },
             },
           },
@@ -308,6 +310,9 @@ async function WorkflowDetail({
                     status: run.status,
                     startedAt: run.startedAt?.toISOString() ?? null,
                     durationMs: run.durationMs,
+                    // Working time per pass, so a replay weeks later stacks on
+                    // top instead of stretching the bar across the weeks.
+                    segments: runSegments(run.nodeRuns),
                     trigger: run.trigger,
                     error: run.error,
                     nodes: run.nodeRuns.map((node) => ({
@@ -328,7 +333,8 @@ async function WorkflowDetail({
                     id: run.id,
                     status: run.status,
                     startedAt: run.startedAt,
-                    durationMs: run.durationMs,
+                    // Working time, as on the chart, not first start to last finish.
+                    durationMs: runSegments(run.nodeRuns).reduce((sum, ms) => sum + ms, 0) || run.durationMs,
                     trigger: run.trigger,
                     error: run.error,
                     stepsTotal: run.nodeRuns.length,
