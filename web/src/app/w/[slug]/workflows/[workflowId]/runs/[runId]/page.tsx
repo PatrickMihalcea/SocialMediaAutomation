@@ -6,6 +6,7 @@ import { notFound } from '@/lib/errors';
 import { readSnapshot, toGraph } from '@/lib/workflows/snapshot';
 import { descendantsOf, indegrees, successorsOf } from '@/lib/workflows/graph';
 import { WorkflowRunView } from '@/components/workflow-run-view';
+import { WorkflowRunPager } from '@/components/workflow-run-pager';
 import { postsForRun } from '@/lib/workflows/run-posts';
 import { storage } from '@/lib/storage';
 import { hasReviewableOutput, nodeProgress } from '@/lib/workflows/node-output';
@@ -69,17 +70,30 @@ async function RunDetail({
   const graph = toGraph(readSnapshot(run.graph));
   const posts = await postsForRun(ctx.workspace.id, run.nodeRuns);
   const previews = await previewUrls(run.nodeRuns);
+  const neighbours = await neighbourRuns(ctx.workspace.id, workflowId, run.createdAt);
+  const runHref = (id: string | null) => (id ? `/w/${slug}/workflows/${workflowId}/runs/${id}` : null);
 
   return (
     <>
-      <div>
-        <p className="b88-eyebrow">
-          <Link href={`/w/${slug}/workflows/${workflowId}`}>{run.workflow.name}</Link>
-        </p>
-        <h1 className="b88-page-title mt-3">Run</h1>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="b88-eyebrow">
+            <Link href={`/w/${slug}/workflows/${workflowId}`}>{run.workflow.name}</Link>
+          </p>
+          <h1 className="b88-page-title mt-3">Run</h1>
+        </div>
+        <WorkflowRunPager
+          olderHref={runHref(neighbours.older)}
+          newerHref={runHref(neighbours.newer)}
+          position={neighbours.position}
+          total={neighbours.total}
+        />
       </div>
 
       <WorkflowRunView
+        // Fresh for each run: the view keeps live state that must not carry
+        // over when the arrows move to another one.
+        key={run.id}
         slug={slug}
         workflowId={workflowId}
         canRun={ctx.can('workflow:run')}
@@ -129,6 +143,18 @@ async function RunDetail({
       />
     </>
   );
+}
+
+/** The runs either side of this one, and where it sits among them. */
+async function neighbourRuns(workspaceId: string, workflowId: string, createdAt: Date) {
+  const where = { workspaceId, workflowId };
+  const [older, newer, before, total] = await Promise.all([
+    db.workflowRun.findFirst({ where: { ...where, createdAt: { lt: createdAt } }, orderBy: { createdAt: 'desc' }, select: { id: true } }),
+    db.workflowRun.findFirst({ where: { ...where, createdAt: { gt: createdAt } }, orderBy: { createdAt: 'asc' }, select: { id: true } }),
+    db.workflowRun.count({ where: { ...where, createdAt: { lt: createdAt } } }),
+    db.workflowRun.count({ where }),
+  ]);
+  return { older: older?.id ?? null, newer: newer?.id ?? null, position: before + 1, total };
 }
 
 /**
